@@ -316,9 +316,20 @@ namespace S7.Net
         /// Read the identification of the CPU, such as its module type name and serial number, from the
         /// component identification in the system status list (SZL-ID 0x001C).
         /// </summary>
+        /// <remarks>
+        /// If the CPU sends the component identification in several fragments, each fragment is requested
+        /// separately, so a call can send several requests. Other requests to this <see cref="Plc"/> may be
+        /// processed between them.
+        /// </remarks>
         /// <param name="cancellationToken">The token to monitor for cancellation requests. The default value is None.
-        /// Please note that cancellation is advisory/cooperative and will not lead to immediate cancellation in all cases.</param>
-        /// <returns>A task that represents the asynchronous operation, with its result set to the identification of the CPU on completion.</returns>
+        /// Please note that cancellation is advisory/cooperative and will not lead to immediate cancellation in all cases.
+        /// If a request is pending when the token is canceled, the connection is closed.</param>
+        /// <returns>A task that represents the asynchronous operation, with its result set to the identification of the CPU on completion.
+        /// A property of the result is <see langword="null"/> if the CPU did not return the data record it is read from.</returns>
+        /// <exception cref="PlcException">The PLC is not connected (<see cref="ErrorCode.ConnectionError"/>); the PLC
+        /// rejected the request, the connection failed or the response could not be read (<see cref="ErrorCode.ReadData"/>);
+        /// or the data in the response does not match its lengths and counts (<see cref="ErrorCode.WrongNumberReceivedBytes"/>).</exception>
+        /// <exception cref="OperationCanceledException">The operation was canceled through <paramref name="cancellationToken"/>.</exception>
         public async Task<CpuInfo> ReadCpuInfoAsync(CancellationToken cancellationToken = default)
         {
             var records = await ReadSzlAsync(CpuInfo.SzlId, CpuInfo.SzlIndex, cancellationToken).ConfigureAwait(false);
@@ -342,13 +353,28 @@ namespace S7.Net
         internal async Task<byte[][]> ReadSzlAsync(ushort szlId, ushort szlIndex, CancellationToken cancellationToken = default)
         {
             var response = new SzlResponse(szlId, szlIndex);
-            response.AddFragment(await RequestTsduAsync(BuildSzlReadRequestPackage(szlId, szlIndex), cancellationToken)
-                .ConfigureAwait(false));
-
-            while (!response.IsComplete)
+            try
             {
-                response.AddFragment(await RequestTsduAsync(BuildSzlContinuationRequest(response.SequenceNumber),
-                    cancellationToken).ConfigureAwait(false));
+                response.AddFragment(await RequestTsduAsync(BuildSzlReadRequestPackage(szlId, szlIndex), cancellationToken)
+                    .ConfigureAwait(false));
+
+                while (!response.IsComplete)
+                {
+                    response.AddFragment(await RequestTsduAsync(BuildSzlContinuationRequest(response.SequenceNumber),
+                        cancellationToken).ConfigureAwait(false));
+                }
+            }
+            catch (PlcException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exc)
+            {
+                throw new PlcException(ErrorCode.ReadData, exc);
             }
 
             return response.GetRecords();

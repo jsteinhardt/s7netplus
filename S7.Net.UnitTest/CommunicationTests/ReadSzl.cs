@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Threading.Tasks;
@@ -91,6 +92,42 @@ public class ReadSzl
             var records = conn.ReadSzl(0x001C, 0);
 
             AssertRecords(records);
+            conn.Close();
+        }
+
+        await Task.WhenAll(cs.Serve(out var port), Task.Run(() => Client(port)));
+    }
+
+    [TestMethod, Timeout(1000)]
+    public async Task Read_Szl_Connection_Closed_Between_Fragments()
+    {
+        var cs = CreateSequenceClosedAfterFirstFragment();
+
+        async Task Client(int port)
+        {
+            var conn = new Plc(IPAddress.Loopback.ToString(), port, new TsapPair(new Tsap(1, 2), new Tsap(3, 4)));
+            await conn.OpenAsync();
+            var exception = await Assert.ThrowsExceptionAsync<PlcException>(() => conn.ReadSzlAsync(0x001C, 0));
+
+            AssertTransportError(exception);
+            conn.Close();
+        }
+
+        await Task.WhenAll(cs.Serve(out var port), Client(port));
+    }
+
+    [TestMethod, Timeout(1000)]
+    public async Task Read_Szl_Connection_Closed_Between_Fragments_Sync()
+    {
+        var cs = CreateSequenceClosedAfterFirstFragment();
+
+        void Client(int port)
+        {
+            var conn = new Plc(IPAddress.Loopback.ToString(), port, new TsapPair(new Tsap(1, 2), new Tsap(3, 4)));
+            conn.Open();
+            var exception = Assert.ThrowsException<PlcException>(() => conn.ReadSzl(0x001C, 0));
+
+            AssertTransportError(exception);
             conn.Close();
         }
 
@@ -623,6 +660,32 @@ public class ReadSzl
                 """
             }
         };
+    }
+
+    /// <summary>
+    /// The first fragment of <see cref="CreateTwoFragmentSequence"/>, after which the PLC closes the connection
+    /// instead of answering the continuation request.
+    /// </summary>
+    private static CommunicationSequence CreateSequenceClosedAfterFirstFragment()
+    {
+        var cs = new CommunicationSequence();
+        foreach (var pair in CreateTwoFragmentSequence().Take(3))
+        {
+            cs.Add(pair);
+        }
+
+        return cs;
+    }
+
+    /// <summary>
+    /// Asserts that a failure below the S7 layer, such as a closed connection, is reported as
+    /// <see cref="ErrorCode.ReadData"/> with the original exception as inner exception.
+    /// </summary>
+    private static void AssertTransportError(PlcException exception)
+    {
+        Assert.AreEqual(ErrorCode.ReadData, exception.ErrorCode);
+        Assert.IsNotNull(exception.InnerException);
+        Assert.IsNotInstanceOfType(exception.InnerException, typeof(PlcException));
     }
 
     private static void AssertRecords(byte[][] records)

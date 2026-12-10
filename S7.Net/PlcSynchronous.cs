@@ -496,7 +496,16 @@ namespace S7.Net
         /// Read the identification of the CPU, such as its module type name and serial number, from the
         /// component identification in the system status list (SZL-ID 0x001C).
         /// </summary>
-        /// <returns>The identification of the CPU.</returns>
+        /// <remarks>
+        /// If the CPU sends the component identification in several fragments, each fragment is requested
+        /// separately, so a call can send several requests. Other requests to this <see cref="Plc"/> may be
+        /// processed between them.
+        /// </remarks>
+        /// <returns>The identification of the CPU. A property is <see langword="null"/> if the CPU did not return
+        /// the data record it is read from.</returns>
+        /// <exception cref="PlcException">The PLC is not connected (<see cref="ErrorCode.ConnectionError"/>); the PLC
+        /// rejected the request, the connection failed or the response could not be read (<see cref="ErrorCode.ReadData"/>);
+        /// or the data in the response does not match its lengths and counts (<see cref="ErrorCode.WrongNumberReceivedBytes"/>).</exception>
         public CpuInfo ReadCpuInfo()
         {
             var records = ReadSzl(CpuInfo.SzlId, CpuInfo.SzlIndex);
@@ -519,11 +528,22 @@ namespace S7.Net
         internal byte[][] ReadSzl(ushort szlId, ushort szlIndex)
         {
             var response = new SzlResponse(szlId, szlIndex);
-            response.AddFragment(RequestTsdu(BuildSzlReadRequestPackage(szlId, szlIndex)));
-
-            while (!response.IsComplete)
+            try
             {
-                response.AddFragment(RequestTsdu(BuildSzlContinuationRequest(response.SequenceNumber)));
+                response.AddFragment(RequestTsdu(BuildSzlReadRequestPackage(szlId, szlIndex)));
+
+                while (!response.IsComplete)
+                {
+                    response.AddFragment(RequestTsdu(BuildSzlContinuationRequest(response.SequenceNumber)));
+                }
+            }
+            catch (PlcException)
+            {
+                throw;
+            }
+            catch (Exception exc)
+            {
+                throw new PlcException(ErrorCode.ReadData, exc);
             }
 
             return response.GetRecords();
